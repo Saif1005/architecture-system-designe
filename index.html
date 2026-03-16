@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pipeline génomique — Détection variants cancérigènes • MCP</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/lucide/0.263.0/lucide.min.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700&family=JetBrains+Mono:wght@400;500&display=swap');
+        
+        :root {
+            --mcp-host: #7c3aed;
+            --mcp-server: #0ea5e9;
+            --mcp-tool: #10b981;
+            --mcp-client: #f43f5e;
+            --bg-canvas: #0b1120;
+            --doc-scale: 1.15;
+        }
+
+        html { font-size: 18px; }
+        body { 
+            font-family: 'DM Sans', sans-serif; 
+            background: #020617;
+            color: #f8fafc;
+            line-height: 1.5;
+        }
+        .mono { font-family: 'JetBrains Mono', monospace; }
+
+        .glass {
+            background: rgba(15, 23, 42, 0.75);
+            backdrop-filter: blur(20px);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+        }
+
+        /* Animation des flux uniquement sur les flèches */
+        @keyframes flow-animation {
+            to { stroke-dashoffset: -20; }
+        }
+
+        .mcp-curve {
+            stroke-dasharray: 6, 4;
+            fill: none;
+            stroke-width: 1.5;
+            transition: all 0.5s ease;
+            stroke: #1e293b;
+        }
+
+        .mcp-curve-active {
+            animation: flow-animation 0.8s linear infinite;
+            stroke-width: 2.5;
+            stroke: var(--mcp-server) !important;
+            filter: drop-shadow(0 0 5px var(--mcp-server));
+        }
+
+        /* Glow statiques pour les nodes (plus d'animation pulse) */
+        .glow-host {
+            filter: drop-shadow(0 0 15px rgba(124, 58, 237, 0.4));
+        }
+        .glow-server {
+            filter: drop-shadow(0 0 8px rgba(14, 165, 233, 0.3));
+        }
+        .glow-client {
+            filter: drop-shadow(0 0 10px rgba(244, 63, 94, 0.4));
+        }
+
+        /* Stabilité du Host */
+        .node-stable {
+            transition: transform 0.3s ease;
+        }
+
+        /* Éviter débordement horizontal */
+        html, body { overflow-x: hidden; }
+        #mcpMap { overflow: hidden; }
+
+        /* Petite fenêtre JSON flottante */
+        #jsonCommWindow {
+            transition: opacity 0.3s ease, transform 0.3s ease;
+        }
+        #jsonCommWindow.active {
+            opacity: 1;
+            transform: translateY(0);
+            display: block;
+        }
+        #jsonCommWindow:not(.active) {
+            opacity: 0;
+            pointer-events: none;
+            transform: translateY(8px);
+            display: none;
+        }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col overflow-hidden">
+
+    <!-- Header -->
+    <header class="h-24 border-b border-white/10 glass px-8 flex items-center justify-between z-50">
+        <div class="flex items-center gap-6">
+            <div class="w-14 h-14 bg-rose-600/20 rounded-2xl flex items-center justify-center border-2 border-rose-500/40">
+                <i data-lucide="monitor" class="text-rose-400 w-8 h-8"></i>
+            </div>
+            <div>
+                <h1 class="text-xs font-bold tracking-[0.2em] uppercase text-slate-400 mb-0.5">Pipeline génomique • GATK • Fine-tuning • Workflow agentique</h1>
+                <div class="text-3xl font-bold text-white tracking-tight">
+                    Détection de variants cancérigènes
+                </div>
+            </div>
+        </div>
+
+        <div class="flex items-center gap-8">
+            <div id="connectionStatus" class="hidden md:flex flex-col items-end mono text-sm text-slate-400">
+                <span class="flex items-center gap-2">
+                    <span class="w-2.5 h-2.5 bg-slate-600 rounded-full" id="statusDot"></span>
+                    STATUS: INITIALIZING
+                </span>
+                <span>INTERFACE: MCP-LOCAL-BRIDGE</span>
+            </div>
+            <button id="runBtn" class="px-10 py-4 bg-rose-600 hover:bg-rose-500 text-white rounded-xl font-bold text-base transition-all shadow-xl shadow-rose-900/40 flex items-center gap-2">
+                <i data-lucide="zap" class="w-5 h-5"></i>
+                DÉMARRER LA SESSION
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-1 flex overflow-hidden p-4 sm:p-6 lg:p-8 gap-4 lg:gap-8 min-h-0 max-w-[100vw]">
+        
+        <!-- Sidebar : Registre des outils -->
+        <aside class="w-72 lg:w-96 flex-shrink-0 flex flex-col gap-6 min-w-0">
+            <div class="glass rounded-3xl p-6 flex flex-col gap-6 overflow-hidden">
+                <section class="flex-shrink-0">
+                    <h2 class="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-2">Client UI Context</h2>
+                    <div class="space-y-2">
+                        <div class="px-3 py-2.5 bg-rose-500/10 rounded-xl border border-rose-500/30">
+                            <div class="text-[10px] text-rose-400 font-bold uppercase">Point d'entrée utilisateur</div>
+                            <div class="text-sm font-bold text-slate-200">MCP Client Interface</div>
+                        </div>
+                    </div>
+                </section>
+
+                <section class="flex-1 flex flex-col overflow-hidden min-h-0">
+                    <h2 class="text-xs font-bold text-slate-400 uppercase tracking-widest mb-3">Registry (SSE/Local)</h2>
+                    <div id="mcpServerList" class="space-y-3 overflow-y-auto pr-2 scrollbar-hide min-h-0">
+                        <!-- Injected by JS -->
+                    </div>
+                </section>
+            </div>
+        </aside>
+
+        <!-- Centre : Architecture SVG (Client + Host stable) -->
+        <div class="flex-1 flex flex-col gap-8 min-w-0 min-h-0">
+            <div class="flex-1 glass rounded-[2.5rem] relative border-2 border-white/10 overflow-hidden min-h-[360px] lg:min-h-[480px] sm:pr-[352px]">
+                
+                <!-- Petite fenêtre : à droite, sans recouvrir le cadre Tool: LoRA -->
+                <div id="jsonCommWindow" class="absolute bottom-4 left-4 right-4 sm:left-[calc(100%-340px-0.5rem)] sm:right-2 sm:w-[340px] z-30 rounded-2xl border-2 border-emerald-500/40 bg-slate-900/95 shadow-2xl shadow-emerald-900/20 backdrop-blur-sm">
+                    <div class="px-4 py-3 border-b border-white/10 flex items-center justify-between">
+                        <span class="text-xs font-bold text-emerald-400 uppercase tracking-wider flex items-center gap-2">
+                            <i data-lucide="radio" class="w-4 h-4"></i>
+                            Communication JSON-RPC
+                        </span>
+                        <span id="jsonCommStep" class="text-[10px] text-slate-500 mono">--</span>
+                    </div>
+                    <div class="p-4 space-y-3 max-h-[200px] overflow-y-auto">
+                        <p id="jsonCommDesc" class="text-xs text-slate-300 leading-relaxed"></p>
+                        <pre id="jsonCommPayload" class="text-[10px] text-slate-500 bg-black/40 rounded-lg p-3 border border-white/5 overflow-x-auto mono whitespace-pre-wrap break-all"></pre>
+                    </div>
+                </div>
+
+                <!-- Légende Statique -->
+                <div class="absolute top-10 right-12 z-20">
+                    <div class="glass px-7 py-5 rounded-3xl flex flex-col gap-5 text-sm font-semibold tracking-wide border-2 border-white/10">
+                        <div class="flex items-center gap-4">
+                            <div class="w-4 h-4 rounded-full bg-rose-500 shadow-[0_0_10px_rgba(244,63,94,0.6)]"></div>
+                            <span class="text-slate-200">MCP CLIENT (UI)</span>
+                        </div>
+                        <div class="flex items-center gap-4">
+                            <div class="w-4 h-4 rounded-full bg-[#7c3aed] shadow-[0_0_10px_rgba(124,58,237,0.6)]"></div>
+                            <span class="text-slate-200">MCP MASTER HOST</span>
+                        </div>
+                        <div class="flex items-center gap-4">
+                            <div class="w-4 h-4 rounded-full bg-[#0ea5e9] shadow-[0_0_10px_rgba(14,165,233,0.6)]"></div>
+                            <span class="text-slate-200">AGENT SERVER</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Canvas SVG (scale to fit = plus de scroll horizontal) -->
+                <svg id="mcpMap" viewBox="40 30 920 560" preserveAspectRatio="xMidYMid meet" class="w-full h-full min-h-[320px] lg:min-h-[420px] p-6 lg:p-10 relative z-10">
+                    
+                    <!-- Lignes courbes (Seules les flèches Agents seront animées) -->
+                    <g fill="none" stroke="#1e293b">
+                        <!-- Client to Host (Ligne fixe d'interface) -->
+                        <path id="flow_client_host" d="M 500 120 L 500 180" stroke-width="2" stroke-dasharray="4" />
+
+                        <!-- Host to Servers (Bézier Curves) -->
+                        <path id="flow_host_dm" d="M 500 220 Q 300 230 100 380" class="mcp-curve" />
+                        <path id="flow_host_gp" d="M 500 220 Q 380 230 260 380" class="mcp-curve" />
+                        <path id="flow_host_va" d="M 500 220 Q 460 230 420 380" class="mcp-curve" />
+                        <path id="flow_host_lt" d="M 500 220 Q 540 230 580 380" class="mcp-curve" />
+                        <path id="flow_host_pa" d="M 500 220 Q 620 230 740 380" class="mcp-curve" />
+                        <path id="flow_host_rg" d="M 500 220 Q 700 230 900 380" class="mcp-curve" />
+
+                        <!-- Servers to Tools -->
+                        <path id="flow_gp_tool" d="M 260 440 L 260 540" class="mcp-curve" />
+                        <path id="flow_va_tool" d="M 420 440 L 420 540" class="mcp-curve" />
+                        <path id="flow_lt_tool" d="M 580 440 L 580 540" class="mcp-curve" />
+                    </g>
+
+                    <!-- NODES -->
+                    <!-- MCP CLIENT (Interface Utilisateur) -->
+                    <g transform="translate(500,80)" id="node_client" class="node-stable">
+                        <rect x="-120" y="-42" width="240" height="84" rx="20" fill="#020617" stroke="#f43f5e" stroke-width="2.5" class="glow-client" />
+                        <text text-anchor="middle" dy="0" fill="#fff" font-size="17" font-weight="700">MCP CLIENT (UI)</text>
+                        <text text-anchor="middle" dy="20" fill="#f43f5e" font-size="11" font-weight="bold">INTERFACE UTILISATEUR</text>
+                    </g>
+
+                    <!-- MCP MASTER HOST -->
+                    <g transform="translate(500,225)" id="node_host" class="node-stable">
+                        <rect x="-150" y="-48" width="300" height="96" rx="24" fill="#1e1b4b" stroke="#7c3aed" stroke-width="2.5" class="glow-host" />
+                        <text text-anchor="middle" dy="-6" fill="#fff" font-size="20" font-weight="900">MCP MASTER HOST</text>
+                        <text text-anchor="middle" dy="24" fill="#7c3aed" font-size="12" font-weight="bold">ORCHESTRATOR AGENT</text>
+                    </g>
+
+                    <!-- AGENT SERVERS (Cercles) -->
+                    <g transform="translate(100,405)" id="node_dm" class="node-stable">
+                        <circle r="48" fill="#0b1120" stroke="#0ea5e9" stroke-width="2.5" class="glow-server" />
+                        <text text-anchor="middle" dy="72" fill="#cbd5e1" font-size="14" font-weight="bold">DataManager</text>
+                    </g>
+                    <g transform="translate(260,405)" id="node_gp" class="node-stable">
+                        <circle r="48" fill="#0b1120" stroke="#0ea5e9" stroke-width="2.5" class="glow-server" />
+                        <text text-anchor="middle" dy="72" fill="#cbd5e1" font-size="14" font-weight="bold">GenomicPipeline</text>
+                    </g>
+                    <g transform="translate(420,405)" id="node_va" class="node-stable">
+                        <circle r="48" fill="#0b1120" stroke="#0ea5e9" stroke-width="2.5" class="glow-server" />
+                        <text text-anchor="middle" dy="72" fill="#cbd5e1" font-size="14" font-weight="bold">VCFAnalysis</text>
+                    </g>
+                    <g transform="translate(580,405)" id="node_lt" class="node-stable">
+                        <circle r="48" fill="#0b1120" stroke="#0ea5e9" stroke-width="2.5" class="glow-server" />
+                        <text text-anchor="middle" dy="72" fill="#cbd5e1" font-size="14" font-weight="bold">LLMTraining</text>
+                    </g>
+                    <g transform="translate(740,405)" id="node_pa" class="node-stable">
+                        <circle r="48" fill="#0b1120" stroke="#0ea5e9" stroke-width="2.5" class="glow-server" />
+                        <text text-anchor="middle" dy="72" fill="#cbd5e1" font-size="14" font-weight="bold">Prediction</text>
+                    </g>
+                    <g transform="translate(900,405)" id="node_rg" class="node-stable">
+                        <circle r="48" fill="#0b1120" stroke="#0ea5e9" stroke-width="2.5" class="glow-server" />
+                        <text text-anchor="middle" dy="72" fill="#cbd5e1" font-size="14" font-weight="bold">ReportGen</text>
+                    </g>
+
+                    <!-- TOOLS -->
+                    <g transform="translate(260,570)" id="node_runner_gp">
+                        <rect x="-80" y="-30" width="160" height="60" rx="16" fill="#020617" stroke="#10b981" stroke-width="2" />
+                        <text text-anchor="middle" dy="6" fill="#10b981" font-size="13" font-weight="bold">Tool: Parabricks</text>
+                    </g>
+                    <g transform="translate(420,570)" id="node_runner_va">
+                        <rect x="-80" y="-30" width="160" height="60" rx="16" fill="#020617" stroke="#10b981" stroke-width="2" />
+                        <text text-anchor="middle" dy="6" fill="#10b981" font-size="13" font-weight="bold">Tool: VCFParser</text>
+                    </g>
+                    <g transform="translate(580,570)" id="node_runner_lt">
+                        <rect x="-80" y="-30" width="160" height="60" rx="16" fill="#020617" stroke="#10b981" stroke-width="2" />
+                        <text text-anchor="middle" dy="6" fill="#10b981" font-size="13" font-weight="bold">Tool: LoRA</text>
+                    </g>
+                </svg>
+            </div>
+
+            <!-- Protocol Logs + JSON description UI -->
+            <div class="h-64 glass rounded-[2.5rem] p-6 border-2 border-white/10 flex flex-col shadow-inner min-h-[240px]">
+                <div class="flex justify-between items-center mb-4 text-xs font-bold text-slate-400 uppercase tracking-widest mono">
+                    <span>> MCP JSON-RPC Stream [Client → Host → Server]</span>
+                    <span id="timestamp" class="text-slate-500">--:--:--</span>
+                </div>
+                <div id="protocolLog" class="flex-1 overflow-y-auto font-mono text-sm text-slate-300 space-y-3 scrollbar-hide leading-relaxed">
+                    <div class="text-rose-400/80 italic">Interface Client active. En attente de commande utilisateur...</div>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <script>
+        function safeIcons() {
+            if (typeof lucide !== 'undefined') { lucide.createIcons(); }
+            else { setTimeout(safeIcons, 100); }
+        }
+
+        const mcpServers = [
+            { id: 'dm', name: 'DataManager', icon: 'cloud' },
+            { id: 'gp', name: 'GenomicPipeline', icon: 'dna' },
+            { id: 'va', name: 'VCFAnalysis', icon: 'filter' },
+            { id: 'lt', name: 'LLMTraining', icon: 'brain' },
+            { id: 'pa', name: 'Prediction', icon: 'activity' },
+            { id: 'rg', name: 'ReportGen', icon: 'file-text' }
+        ];
+
+        const workflow = [
+            { id: 'client', rpc: 'UI_INIT', log: 'MCP Client UI chargé. Connexion locale établie avec le Master Host.',
+              json: { method: 'initialize', params: { clientInfo: { name: 'MCP-Client-UI' }, capabilities: {} } },
+              jsonDesc: 'Connexion initiale du client au Host (handshake JSON-RPC 2.0).' },
+            { id: 'dm', flow: ['flow_host_dm'], node: 'node_dm', rpc: 'BIND_SERVER', log: 'DataManager Server connecté via SSE au Master Host.',
+              json: { method: 'notifications/initialized', params: { serverName: 'DataManager', capabilities: ['s3_list', 'batch_status'] } },
+              jsonDesc: 'Enregistrement du serveur DataManager (données patients, S3, batch).' },
+            { id: 'gp', flow: ['flow_host_gp', 'flow_gp_tool'], node: 'node_gp', rpc: 'TOOL_CALL', log: 'Host invoque ParabricksRunner via GP Server.',
+              json: { method: 'tools/call', params: { name: 'run_parabricks', arguments: { patientId: 'string', refFasta: 's3://...' } } },
+              jsonDesc: 'Appel outil Parabricks (alignement FASTQ → BAM, GATK).' },
+            { id: 'va', flow: ['flow_host_va', 'flow_va_tool'], node: 'node_va', rpc: 'TOOL_CALL', log: 'Analyse VCF en cours. Transmission des résultats JSON-RPC.',
+              json: { method: 'tools/call', params: { name: 'analyze_vcf', arguments: { vcfPath: 's3://...', cancerGenesDb: true } } },
+              jsonDesc: 'Analyse VCF : variants pathogènes, TMB, gènes cancer.' },
+            { id: 'lt', flow: ['flow_host_lt', 'flow_lt_tool'], node: 'node_lt', rpc: 'TRAIN_LORA', log: 'Fine-tuning Mistral sur EC2 GPU via LT Server.',
+              json: { method: 'tools/call', params: { name: 'run_finetuning', arguments: { model: 'mistral', dataPath: 's3://...', lora: true } } },
+              jsonDesc: 'Fine-tuning LoRA/QLoRA sur données génomiques (EC2 GPU).' },
+            { id: 'pa', flow: ['flow_host_pa'], node: 'node_pa', rpc: 'INFERENCE', log: 'Génération de diagnostic clinique Bio-LLM.',
+              json: { method: 'tools/call', params: { name: 'predict', arguments: { variants: [], modelPath: 's3://...' } } },
+              jsonDesc: 'Inférence : prédiction risque cancer à partir des variants.' },
+            { id: 'rg', flow: ['flow_host_rg'], node: 'node_rg', rpc: 'PUSH_REPORT', log: 'Exportation du rapport final vers le Client UI.',
+              json: { method: 'notifications/report_ready', params: { reportUrl: 's3://...', patientId: 'string' } },
+              jsonDesc: 'Rapport final envoyé au client (résumé clinique, métriques).' }
+        ];
+
+        function initUI() {
+            const list = document.getElementById('mcpServerList');
+            if (!list) return;
+            mcpServers.forEach(s => {
+                const div = document.createElement('div');
+                div.id = `sidebar_${s.id}`;
+                div.className = 'flex items-center justify-between p-6 rounded-2xl bg-slate-900/50 border-2 border-white/10 text-base transition-all duration-300';
+                div.innerHTML = `
+                    <div class="flex items-center gap-4">
+                        <i data-lucide="${s.icon}" class="w-6 h-6 text-slate-400"></i>
+                        <span class="font-bold text-slate-300 uppercase tracking-wide">${s.name}</span>
+                    </div>
+                    <span class="w-3.5 h-3.5 bg-slate-700 rounded-full status-dot"></span>
+                `;
+                list.appendChild(div);
+            });
+            safeIcons();
+        }
+
+        async function startSession() {
+            const btn = document.getElementById('runBtn');
+            const statusDot = document.getElementById('statusDot');
+            btn.disabled = true; btn.classList.add('opacity-50');
+            btn.innerHTML = `<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i> SESSION_RUNNING`;
+            statusDot.className = 'w-2 h-2 bg-rose-500 rounded-full animate-pulse';
+
+            // Reset UI (arrows, sidebar, log)
+            document.querySelectorAll('.mcp-curve').forEach(l => l.classList.remove('mcp-curve-active'));
+            mcpServers.forEach(s => {
+                const sidebar = document.getElementById(`sidebar_${s.id}`);
+                if (sidebar) {
+                    sidebar.classList.remove('bg-blue-500/10', 'border-blue-500/20');
+                    const dot = sidebar.querySelector('.status-dot');
+                    if (dot) dot.classList.replace('bg-blue-500', 'bg-slate-700');
+                }
+            });
+            const logDiv = document.getElementById('protocolLog');
+            if (logDiv) logDiv.innerHTML = '';
+
+            // Afficher la petite fenêtre JSON (mise à jour à chaque étape)
+            const jsonWin = document.getElementById('jsonCommWindow');
+            const jsonStepEl = document.getElementById('jsonCommStep');
+            const jsonDescEl = document.getElementById('jsonCommDesc');
+            const jsonPayloadEl = document.getElementById('jsonCommPayload');
+            if (jsonWin) jsonWin.classList.add('active');
+
+            for (let step of workflow) {
+                // Mettre à jour la fenêtre "communication JSON" pour cette étape
+                if (jsonStepEl) jsonStepEl.textContent = step.rpc;
+                if (jsonDescEl) jsonDescEl.textContent = step.jsonDesc || '';
+                if (jsonPayloadEl) jsonPayloadEl.textContent = step.json ? JSON.stringify(step.json, null, 2) : '';
+
+                // Activate arrows if defined
+                if (step.flow) {
+                    step.flow.forEach(fid => {
+                        const f = document.getElementById(fid);
+                        if (f) f.classList.add('mcp-curve-active');
+                    });
+                }
+
+                // Sidebar update
+                if (step.id !== 'client') {
+                    const sidebar = document.getElementById(`sidebar_${step.id}`);
+                    if(sidebar) {
+                        sidebar.classList.add('bg-blue-500/10', 'border-blue-500/20');
+                        sidebar.querySelector('.status-dot').classList.replace('bg-slate-700', 'bg-blue-500');
+                    }
+                }
+
+                // Logs + petite UI description JSON
+                const logDiv = document.getElementById('protocolLog');
+                const jsonPayload = step.json ? JSON.stringify(step.json, null, 2) : '';
+                const jsonDesc = step.jsonDesc || '';
+                const line = document.createElement('div');
+                line.className = 'animate-in slide-in-from-left duration-500 rounded-xl overflow-hidden border border-white/10 bg-white/5';
+                const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+                line.innerHTML = `
+                    <div class="flex items-start gap-4 p-3">
+                        <span class="${step.id === 'client' ? 'text-rose-400' : 'text-violet-400'} font-bold uppercase tracking-wide text-xs shrink-0">[${esc(step.rpc)}]</span> 
+                        <span class="text-slate-200">${esc(step.log)}</span>
+                    </div>
+                    ${jsonDesc || jsonPayload ? `
+                    <div class="json-desc-ui border-t border-white/10 bg-slate-900/60 px-3 py-2.5">
+                        <div class="text-[10px] font-bold text-emerald-400/90 uppercase tracking-wider mb-1.5">Description communication JSON-RPC</div>
+                        ${jsonDesc ? `<p class="text-xs text-slate-400 mb-2">${esc(jsonDesc)}</p>` : ''}
+                        ${jsonPayload ? `<pre class="text-[11px] text-slate-500 overflow-x-auto rounded-lg bg-black/30 p-2 border border-white/5">${esc(jsonPayload)}</pre>` : ''}
+                    </div>
+                    ` : ''}
+                `;
+                logDiv.appendChild(line);
+                logDiv.scrollTop = logDiv.scrollHeight;
+
+                await new Promise(r => setTimeout(r, 1500));
+            }
+
+            btn.disabled = false; btn.classList.remove('opacity-50');
+            btn.innerHTML = `<i data-lucide="refresh-cw" class="w-4 h-4"></i> RÉINITIALISER LA SESSION`;
+            statusDot.className = 'w-2 h-2 bg-emerald-500 rounded-full';
+            if (jsonStepEl) jsonStepEl.textContent = 'Session terminée';
+            safeIcons();
+        }
+
+        window.addEventListener('load', () => {
+            initUI();
+            document.getElementById('runBtn').addEventListener('click', startSession);
+            setInterval(() => {
+                const ts = document.getElementById('timestamp');
+                if (ts) ts.innerText = new Date().toLocaleTimeString();
+            }, 1000);
+        });
+    </script>
+</body>
+</html>
